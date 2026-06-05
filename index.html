@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>艺术警示牌 · 艺术工人终端 · 画廊装置</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background: white;
+            font-family: 'Courier New', 'Microsoft YaHei', 'SimHei', monospace;
+            overflow: hidden;
+            /* full-screen, no scrollbars */
+            height: 100vh;
+            width: 100vw;
+            position: relative;
+        }
+
+        /* full-screen background image (didiimgs.jpg) */
+        .full-bg {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            /* cover entire screen, preserve aspect ratio */
+            z-index: 0;
+            pointer-events: none;
+        }
+
+        /* webcam overlay – initially positioned over the top-left white area */
+        .webcam-area {
+            position: absolute;
+            top: 22%;
+            /* default – you can adjust via drag/keys */
+            left: 15%;
+            width: 35%;
+            aspect-ratio: 4 / 3;
+            background: #000;
+            border: 2px solid #ffcc33;
+            box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.2);
+            z-index: 10;
+            overflow: hidden;
+            cursor: move;
+            /* indicates draggable */
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+
+        /* location info panel – semi-transparent yellow, sits inside the bottom yellow area */
+        .info-area {
+            position: absolute;
+            bottom: 10%;
+            /* default – adjust if needed */
+            left: 15%;
+            width: 38%;
+            background: rgba(255, 204, 51, 0.05);
+            /* semi-transparent yellow */
+            padding: 16px 20px;
+            border-left: 6px solid #003366;
+            z-index: 10;
+            box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.1);
+            backdrop-filter: blur(2px);
+            /* slight blur for readability */
+        }
+
+        .info-label {
+            font-size: 0.9rem;
+            font-weight: bold;
+            color: #003366;
+            letter-spacing: 1px;
+            margin-bottom: 6px;
+        }
+
+        .coord-text {
+            font-size: 1.6rem;
+            font-weight: bold;
+            color: black;
+            word-break: break-all;
+            line-height: 1.2;
+        }
+
+        .worksite-cn {
+            font-size: 2rem;
+            font-weight: bold;
+            color: black;
+            margin-top: 8px;
+            line-height: 1.2;
+        }
+
+        .worksite-en {
+            font-size: 0.9rem;
+            color: #1a1a1a;
+            margin-top: 5px;
+        }
+
+        .face-status {
+            font-size: 0.75rem;
+            color: #1a3a5a;
+            margin-top: 12px;
+            border-top: 1px solid #003366;
+            padding-top: 8px;
+        }
+
+        /* subtle config hint – can be removed for gallery */
+        .config-hint {
+            position: absolute;
+            bottom: 10px;
+            right: 15px;
+            font-size: 10px;
+            color: #666;
+            background: rgba(255, 255, 200, 0.7);
+            padding: 3px 8px;
+            z-index: 10;
+            pointer-events: none;
+        }
+
+        @media (max-width: 800px) {
+            .info-area {
+                bottom: 12%;
+                left: 4%;
+                width: 45%;
+                padding: 10px 14px;
+            }
+
+            .coord-text {
+                font-size: 1.2rem;
+            }
+
+            .worksite-cn {
+                font-size: 1.5rem;
+            }
+
+            .webcam-area {
+                top: 10%;
+                left: 4%;
+                width: 40%;
+            }
+        }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+</head>
+
+<body>
+    <!-- full-screen background image (your didiimgs.jpg) -->
+    <img src="didiimgs.jpg" alt="艺术警示牌" class="full-bg">
+
+    <!-- webcam overlay (top-left white area) – draggable + arrow keys -->
+    <div class="webcam-area">
+        <canvas id="faceCanvas" width="640" height="480" style="width:100%; height:100%; aspect-ratio:640/480"></canvas>
+    </div>
+
+    <!-- location info overlay (bottom yellow area) – semi-transparent, black text -->
+    <div class="info-area">
+        <div class="info-label">当前工地 · 梦境坐标</div>
+        <div class="coord-text" id="coordDisplay">-- , --</div>
+        <div class="worksite-cn" id="siteNameCn">等待人脸检测</div>
+        <div class="worksite-en" id="siteNameEn">awaiting face detection</div>
+        <div class="face-status" id="faceStatus">人脸状态: 检测中</div>
+    </div>
+
+    <div class="config-hint">地点更新间隔: 60秒 (可调) | 仅当检测到人脸时更新 | 拖动摄像头框 / 键盘方向键微调 (Shift+键=10px)</div>
+
+    <script>
+        // ============================================================
+        // GALLERY INSTALLATION – CONFIGURATION (adjust as needed)
+        // ============================================================
+        const LOCATION_UPDATE_INTERVAL_MS = 60000;   // 60 seconds. Change to e.g., 30000 for 30 sec
+        const FACE_SCORE_THRESHOLD = 0.5;
+
+        // ============================================================
+        // DOM elements
+        // ============================================================
+        const canvas = document.getElementById('faceCanvas');
+        const ctx = canvas.getContext('2d');
+        const coordDisplay = document.getElementById('coordDisplay');
+        const siteNameCn = document.getElementById('siteNameCn');
+        const siteNameEn = document.getElementById('siteNameEn');
+        const faceStatusSpan = document.getElementById('faceStatus');
+
+        // ============================================================
+        // Video & face detection state
+        // ============================================================
+        let video = null;
+        let faceDetections = [];
+        let modelsLoaded = false;
+        let detectionInterval = null;
+        let videoReady = false;
+        let lastUpdateTime = 0;
+        let animationId = null;
+
+        const MODEL_PATH = 'https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@master/weights';
+
+        // ============================================================
+        // Imaginary location generator (random coordinates + worksite name)
+        // ============================================================
+        function getImaginaryCoordinates() {
+            const lat = (Math.random() * 180 - 90).toFixed(4);
+            const lng = (Math.random() * 360 - 180).toFixed(4);
+            return { lat, lng };
+        }
+
+        // Word banks – industrial / dreamy names (no emoji)
+        const adjectives = [
+            { chinese: "火热", english: "Blazing" }, { chinese: "钢铁", english: "Iron" },
+            { chinese: "黎明", english: "Dawn" }, { chinese: "红旗", english: "Red Flag" },
+            { chinese: "团结", english: "United" }, { chinese: "永铸", english: "Eternal Forge" },
+            { chinese: "飞跃", english: "Soaring" }, { chinese: "星辰", english: "Stellar" },
+            { chinese: "梦幻", english: "Dream" }, { chinese: "云端", english: "Cloud" }
+        ];
+        const nouns = [
+            { chinese: "工人", english: "Workers" }, { chinese: "建设者", english: "Builders" },
+            { chinese: "塔吊", english: "Crane" }, { chinese: "脚手架", english: "Scaffold" },
+            { chinese: "混凝土", english: "Concrete" }, { chinese: "钢梁", english: "Steel Girder" },
+            { chinese: "蓝图", english: "Blueprint" }, { chinese: "云梯", english: "Cloud Ladder" }
+        ];
+        const places = [
+            { chinese: "联合工地", english: "United Site" }, { chinese: "世界之桥", english: "World Bridge" },
+            { chinese: "光荣岗", english: "Glory Post" }, { chinese: "解放新区", english: "Liberation District" },
+            { chinese: "国际协作区", english: "International Cooperative Zone" },
+            { chinese: "未来厂", english: "Future Factory" }, { chinese: "梦境工地", english: "Dream Worksite" }
+        ];
+
+        function generateWorksiteName() {
+            const adj = adjectives[Math.floor(Math.random() * adjectives.length)];
+            const noun = nouns[Math.floor(Math.random() * nouns.length)];
+            const place = places[Math.floor(Math.random() * places.length)];
+            return {
+                chinese: `${adj.chinese}${noun.chinese}${place.chinese}`,
+                english: `${adj.english} ${noun.english} ${place.english}`
+            };
+        }
+
+        let currentLocation = {
+            lat: '--',
+            lng: '--',
+            cnName: '等待人脸检测',
+            enName: 'awaiting face detection'
+        };
+
+        function updateLocationUI() {
+            coordDisplay.innerText = `${currentLocation.lat} , ${currentLocation.lng}`;
+            siteNameCn.innerText = currentLocation.cnName;
+            siteNameEn.innerText = currentLocation.enName;
+        }
+
+        function generateFreshLocation() {
+            const coords = getImaginaryCoordinates();
+            const site = generateWorksiteName();
+            currentLocation = {
+                lat: coords.lat,
+                lng: coords.lng,
+                cnName: site.chinese,
+                enName: site.english
+            };
+            updateLocationUI();
+        }
+
+        // ============================================================
+        // Location update logic (only when face is present)
+        // ============================================================
+        function checkAndUpdateLocation() {
+            const now = Date.now();
+            if (faceDetections.length > 0 && (now - lastUpdateTime) >= LOCATION_UPDATE_INTERVAL_MS) {
+                generateFreshLocation();
+                lastUpdateTime = now;
+                faceStatusSpan.innerText = `人脸已识别 · 新工地已生成 · ${new Date().toLocaleTimeString()}`;
+                setTimeout(() => {
+                    if (faceDetections.length > 0) {
+                        const secs = Math.ceil(LOCATION_UPDATE_INTERVAL_MS / 1000);
+                        faceStatusSpan.innerText = `人脸识别中 · 下一地点更新倒计时 ${secs} 秒`;
+                    }
+                }, 2000);
+            } else if (faceDetections.length > 0) {
+                const secondsLeft = Math.max(0, (LOCATION_UPDATE_INTERVAL_MS - (now - lastUpdateTime)) / 1000);
+                faceStatusSpan.innerText = `人脸已识别 · 下次更新地点: ${Math.ceil(secondsLeft)} 秒后`;
+            } else {
+                faceStatusSpan.innerText = `未检测到人脸 · 请面向摄像头成为艺术工人`;
+            }
+        }
+
+        function startLocationScheduler() {
+            setInterval(() => {
+                checkAndUpdateLocation();
+            }, 1000);
+        }
+
+        // ============================================================
+        // Face detection model loading + loop
+        // ============================================================
+        async function loadFaceModels() {
+            try {
+                await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_PATH);
+                modelsLoaded = true;
+                console.log("Face model ready");
+                startFaceDetectionLoop();
+            } catch (err) {
+                console.warn("Face model load failed, location updates still work", err);
+                modelsLoaded = false;
+                faceStatusSpan.innerText = "人脸模型加载失败 (地点仍会更新)";
+            }
+        }
+
+        function startFaceDetectionLoop() {
+            if (detectionInterval) clearInterval(detectionInterval);
+            detectionInterval = setInterval(async () => {
+                if (!modelsLoaded || !videoReady || !video) return;
+                try {
+                    const options = new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: FACE_SCORE_THRESHOLD });
+                    const detections = await faceapi.detectAllFaces(video, options);
+                    faceDetections = detections;
+                    if (faceDetections.length > 0 && lastUpdateTime === 0) {
+                        generateFreshLocation();
+                        lastUpdateTime = Date.now();
+                    }
+                } catch (e) { }
+            }, 150);
+        }
+
+        // ============================================================
+        // Drawing loop – mirrored video + yellow face box + "艺术工人" tag
+        // ============================================================
+        function drawFrame() {
+            if (!ctx) return;
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            if (videoReady && video && video.videoWidth > 0 && video.videoHeight > 0) {
+                // mirror horizontally for natural selfie view
+                ctx.save();
+                ctx.translate(canvas.width, 0);
+                ctx.scale(-1, 1);
+                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                ctx.restore();
+            } else {
+                ctx.fillStyle = "#f0f0f0";
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = "#003366";
+                ctx.font = "18px monospace";
+                ctx.fillText("等待摄像头授权...", canvas.width / 2 - 100, canvas.height / 2);
+                requestAnimationFrame(drawFrame);
+                return;
+            }
+
+            // draw face bounding boxes + "艺术工人" label
+            if (modelsLoaded && videoReady && faceDetections.length > 0 && video.videoWidth) {
+                const vidW = video.videoWidth;
+                const vidH = video.videoHeight;
+                const scaleX = canvas.width / vidW;
+                const scaleY = canvas.height / vidH;
+                for (let face of faceDetections) {
+                    const box = face.box;
+                    let origX = box.x;
+                    let origY = box.y;
+                    let bw = box.width;
+                    let bh = box.height;
+                    let sx = origX * scaleX;
+                    let sy = origY * scaleY;
+                    let sw = bw * scaleX;
+                    let sh = bh * scaleY;
+                    let mirroredX = canvas.width - (sx + sw);
+                    let mirroredY = sy;
+
+                    ctx.save();
+                    ctx.strokeStyle = "#FFD700";
+                    ctx.lineWidth = 4;
+                    ctx.strokeRect(mirroredX, mirroredY, sw, sh);
+                    ctx.strokeStyle = "#cc8800";
+                    ctx.lineWidth = 2;
+                    ctx.strokeRect(mirroredX - 1, mirroredY - 1, sw + 2, sh + 2);
+
+                    const label = "艺术工人";
+                    ctx.font = "bold 22px 'Courier New', 'Microsoft YaHei'";
+                    const textW = ctx.measureText(label).width;
+                    const txtX = mirroredX + 6;
+                    const txtY = mirroredY - 8;
+                    ctx.fillStyle = "#FFD966";
+                    ctx.fillRect(txtX - 4, txtY - 24, textW + 14, 28);
+                    ctx.fillStyle = "#1f2a0a";
+                    ctx.fillText(label, txtX, txtY - 5);
+                    ctx.restore();
+                }
+            }
+
+            animationId = requestAnimationFrame(drawFrame);
+        }
+
+        // ============================================================
+        // Camera initialization
+        // ============================================================
+        async function initCamera() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
+                video = document.createElement('video');
+                video.srcObject = stream;
+                video.setAttribute('playsinline', '');
+                video.muted = true;
+                video.playsInline = true;
+                await video.play();
+
+                await new Promise((resolve) => {
+                    const checkReady = () => {
+                        if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+                            videoReady = true;
+                            resolve();
+                        } else {
+                            video.addEventListener('loadeddata', checkReady, { once: true });
+                            setTimeout(() => {
+                                if (video.videoWidth > 0 && video.videoHeight > 0) {
+                                    videoReady = true;
+                                    resolve();
+                                }
+                            }, 1200);
+                        }
+                    };
+                    checkReady();
+                });
+                console.log("Camera ready", video.videoWidth, video.videoHeight);
+                faceStatusSpan.innerText = "摄像头已启动 · 面对镜头成为艺术工人";
+            } catch (err) {
+                console.error("Camera error:", err);
+                faceStatusSpan.innerText = "无法访问摄像头，请检查权限";
+                videoReady = false;
+                const dummy = document.createElement('video');
+                dummy.readyState = 4;
+                video = dummy;
+            }
+        }
+
+        // ============================================================
+        // Seed initial location (so panel is not empty)
+        // ============================================================
+        function seedInitialLocation() {
+            const coords = getImaginaryCoordinates();
+            const site = generateWorksiteName();
+            currentLocation = {
+                lat: coords.lat,
+                lng: coords.lng,
+                cnName: site.chinese,
+                enName: site.english
+            };
+            updateLocationUI();
+            lastUpdateTime = Date.now();
+        }
+
+        // ============================================================
+        // INTERACTIVE ADJUSTMENT: drag + arrow keys for webcam overlay
+        // ============================================================
+        const webcamDiv = document.querySelector('.webcam-area');
+        let dragActive = false;
+        let dragStartX, dragStartY, startLeft, startTop;
+
+        // make draggable
+        webcamDiv.style.cursor = 'move';
+        webcamDiv.addEventListener('mousedown', (e) => {
+            // avoid interfering with canvas interaction (if any)
+            if (e.target === canvas) return;
+            dragActive = true;
+            dragStartX = e.clientX;
+            dragStartY = e.clientY;
+            // get current position (support both px and %)
+            let currentLeft = webcamDiv.style.left;
+            let currentTop = webcamDiv.style.top;
+            if (!currentLeft || currentLeft === 'auto') currentLeft = getComputedStyle(webcamDiv).left;
+            if (!currentTop || currentTop === 'auto') currentTop = getComputedStyle(webcamDiv).top;
+            startLeft = parseFloat(currentLeft);
+            startTop = parseFloat(currentTop);
+            webcamDiv.style.userSelect = 'none';
+        });
+        window.addEventListener('mousemove', (e) => {
+            if (!dragActive) return;
+            let dx = e.clientX - dragStartX;
+            let dy = e.clientY - dragStartY;
+            webcamDiv.style.left = (startLeft + dx) + 'px';
+            webcamDiv.style.top = (startTop + dy) + 'px';
+        });
+        window.addEventListener('mouseup', () => { dragActive = false; });
+
+        // arrow keys nudging (1px per press, Shift+arrow = 10px)
+        window.addEventListener('keydown', (e) => {
+            if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+            const step = e.shiftKey ? 10 : 1;
+            let left = parseFloat(webcamDiv.style.left);
+            let top = parseFloat(webcamDiv.style.top);
+            if (isNaN(left)) left = parseFloat(getComputedStyle(webcamDiv).left);
+            if (isNaN(top)) top = parseFloat(getComputedStyle(webcamDiv).top);
+            let newLeft = left, newTop = top;
+            switch (e.key) {
+                case 'ArrowLeft': newLeft = left - step; break;
+                case 'ArrowRight': newLeft = left + step; break;
+                case 'ArrowUp': newTop = top - step; break;
+                case 'ArrowDown': newTop = top + step; break;
+                default: return;
+            }
+            webcamDiv.style.left = newLeft + 'px';
+            webcamDiv.style.top = newTop + 'px';
+            e.preventDefault();
+        });
+
+        // show current position in console on 'p' key for easy copying
+        window.addEventListener('keydown', (e) => {
+            if (e.key === 'p' || e.key === 'P') {
+                let left = webcamDiv.style.left;
+                let top = webcamDiv.style.top;
+                if (!left) left = getComputedStyle(webcamDiv).left;
+                if (!top) top = getComputedStyle(webcamDiv).top;
+                console.log(`Current webcam position: left=${left}, top=${top}`);
+                alert(`Webcam position: left=${left}, top=${top}\nCopy these values into CSS to make permanent.`);
+            }
+        });
+
+        // ============================================================
+        // Bootstrap everything
+        // ============================================================
+        async function bootstrap() {
+            await initCamera();
+            drawFrame();
+            loadFaceModels();
+            seedInitialLocation();
+            startLocationScheduler();
+        }
+
+        bootstrap();
+
+        // Helper to adjust interval via console (useful during setup)
+        window.setLocationInterval = (seconds) => {
+            console.log(`调整地点更新间隔为 ${seconds} 秒`);
+            window.LOCATION_UPDATE_INTERVAL_MS = seconds * 1000;
+            alert(`地点更新间隔已调整为 ${seconds} 秒 (下次人脸检测后生效)`);
+        };
+    </script>
+</body>
+
+</html>
